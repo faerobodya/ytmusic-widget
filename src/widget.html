@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' data: https:; img-src 'self' data: https: blob:; style-src 'self' 'unsafe-inline'; script-src 'self';" />
+  <title>YouTube Music Віджет</title>
+  <link rel="stylesheet" href="widget.css" />
+</head>
+<body data-mode="card" data-theme="glass">
+  <div class="widget-shell" id="widgetShell">
+    <div class="glass-card" id="glassCard">
+      <!-- Dynamic blurred cover aura -->
+      <div class="aura-bg" id="auraBg"></div>
+      <div class="aura-overlay"></div>
+      <div class="rim-highlight"></div>
+
+      <!-- Volume HUD toast -->
+      <div class="volume-toast" id="volumeToast">
+        <svg viewBox="0 0 24 24" class="ico-sm"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+        <span id="volumeToastText">100%</span>
+      </div>
+
+      <!-- Ghost mode indicator -->
+      <div class="ghost-badge" id="ghostBadge">👻 Кліки крізь віджет • Ctrl+Alt+G</div>
+
+      <!-- PILL MODE (Compact for gaming) -->
+      <div class="pill-view" id="pillView">
+        <div class="pill-art-wrap" id="pillArtBtn" title="Відкрити YouTube Music">
+          <img id="pillArt" class="pill-art" alt="" />
+          <div class="art-fallback pill-fallback" id="pillFallback">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="10,8.5 16,12 10,15.5"/></svg>
+          </div>
+        </div>
+        <div class="pill-meta">
+          <div class="pill-title marquee-wrap"><span id="pillTitle" class="marquee-text">Нічого не грає</span></div>
+          <div class="pill-artist" id="pillArtist">YouTube Music</div>
+        </div>
+        <canvas id="pillVis" class="pill-vis" width="44" height="22"></canvas>
+        <div class="pill-controls no-drag">
+          <button class="icon-btn tiny" id="pillPrevBtn" title="Попередній">
+            <svg viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></svg>
+          </button>
+          <button class="play-btn mini" id="pillPlayBtn" title="Грати / Пауза">
+            <svg class="play-ico" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            <svg class="pause-ico" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+          </button>
+          <button class="icon-btn tiny" id="pillNextBtn" title="Наступний">
+            <svg viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+          </button>
+          <button class="icon-btn tiny subtle" id="pillExpandBtn" title="Розгорнути картку">
+            <svg viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+          </button>
+        </div>
+        <div class="pill-progress">
+          <div class="pill-progress-fill" id="pillProgressFill"></div>
+        </div>
+      </div>
+
+      <!-- CARD & EXPANDED HEADER -->
+      <div class="card-view" id="cardView">
+        <!-- Top subtle hover bar -->
+        <div class="top-bar">
+          <div class="brand-chip">
+            <span class="live-dot" id="liveDot"></span>
+            <span>YT MUSIC</span>
+          </div>
+          <div class="top-actions no-drag">
+            <button class="chip-btn" id="openYtmBtn" title="Відкрити / сховати YouTube Music (Ctrl+Alt+O)">
+              <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+            </button>
+            <button class="chip-btn" id="toPillBtn" title="Капсула для ігор">
+              <svg viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="8" rx="4"/></svg>
+            </button>
+            <button class="chip-btn" id="toExpandedBtn" title="Текст пісні та налаштування">
+              <svg viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <button class="chip-btn" id="pinBtn" title="Поверх усіх вікон">
+              <svg viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
+            </button>
+            <button class="chip-btn" id="ghostBtn" title="Режим привида — кліки крізь віджет (Ctrl+Alt+G)">
+              <svg viewBox="0 0 24 24"><path d="M9 10h.01"/><path d="M15 10h.01"/><path d="M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8z"/></svg>
+            </button>
+            <button class="chip-btn close-chip" id="hideBtn" title="Сховати в трей (Ctrl+Alt+M)">
+              <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Main track row -->
+        <div class="main-row">
+          <div class="art-container no-drag" id="artContainer" title="Натисни, щоб відкрити YouTube Music">
+            <img id="coverArt" class="cover-art" alt="" />
+            <div class="art-fallback" id="artFallback">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="10,8.5 16,12 10,15.5"/></svg>
+            </div>
+            <div class="vinyl-hole"></div>
+          </div>
+
+          <div class="info-col">
+            <div class="title-row">
+              <div class="track-title marquee-wrap">
+                <span id="trackTitle" class="marquee-text">Нічого не грає</span>
+              </div>
+              <canvas id="mainVis" class="main-vis" width="58" height="22"></canvas>
+            </div>
+            <div class="track-artist" id="trackArtist">Натисни Play або відкрий YouTube Music</div>
+
+            <!-- Controls row -->
+            <div class="controls-row no-drag">
+              <button class="icon-btn" id="likeBtn" title="Подобається">
+                <svg viewBox="0 0 24 24"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+              </button>
+              <button class="icon-btn" id="prevBtn" title="Попередній (Ctrl+Alt+←)">
+                <svg viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></svg>
+              </button>
+              <button class="play-btn" id="playBtn" title="Грати / Пауза (Ctrl+Alt+Space)">
+                <svg class="play-ico" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                <svg class="pause-ico" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+              </button>
+              <button class="icon-btn" id="nextBtn" title="Наступний (Ctrl+Alt+→)">
+                <svg viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+              </button>
+              <button class="icon-btn" id="shuffleBtn" title="Перемішати">
+                <svg viewBox="0 0 24 24"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
+              </button>
+              <button class="icon-btn" id="muteBtn" title="Звук / Без звуку (або коліщатко миші)">
+                <svg class="vol-on" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+                <svg class="vol-off" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Progress bar -->
+        <div class="progress-area no-drag">
+          <span class="time-label" id="curTime">0:00</span>
+          <div class="seek-track" id="seekTrack">
+            <div class="seek-bg"></div>
+            <div class="seek-fill" id="seekFill"></div>
+            <div class="seek-thumb" id="seekThumb"></div>
+          </div>
+          <span class="time-label right" id="totTime">0:00</span>
+        </div>
+
+        <!-- EXPANDED DRAWER -->
+        <div class="expanded-drawer no-drag" id="expandedDrawer">
+          <div class="drawer-tabs">
+            <button class="tab-btn active" data-tab="lyrics" id="tabLyricsBtn">Текст пісні</button>
+            <button class="tab-btn" data-tab="settings" id="tabSettingsBtn">Вигляд і клавіші</button>
+          </div>
+
+          <!-- Lyrics Tab -->
+          <div class="tab-panel active" id="panelLyrics">
+            <div class="lyrics-toolbar">
+              <span class="lyrics-caption" id="lyricsCaption">Текст із YouTube Music</span>
+              <button class="mini-action-btn" id="refreshLyricsBtn">Оновити</button>
+            </div>
+            <div class="lyrics-scroll" id="lyricsScroll">
+              <div class="lyrics-empty">Натисни «Оновити» або увімкни трек — я підтягну слова з YouTube Music.</div>
+            </div>
+          </div>
+
+          <!-- Settings Tab -->
+          <div class="tab-panel" id="panelSettings">
+            <div class="settings-scroll">
+              <div class="setting-label">Тема оформлення</div>
+              <div class="theme-grid">
+                <button class="theme-chip active" data-theme-val="glass">Рідке скло</button>
+                <button class="theme-chip" data-theme-val="oled">OLED</button>
+                <button class="theme-chip" data-theme-val="synth">Неон</button>
+                <button class="theme-chip" data-theme-val="warm">Вініл</button>
+              </div>
+
+              <div class="setting-row slider-row">
+                <span>Прозорість</span>
+                <input type="range" id="opacitySlider" min="55" max="100" value="94" />
+                <span class="val-pill" id="opacityVal">94%</span>
+              </div>
+
+              <div class="setting-row">
+                <span>Анімація еквалайзера</span>
+                <label class="toggle">
+                  <input type="checkbox" id="visToggle" checked />
+                  <span class="toggle-track"></span>
+                </label>
+              </div>
+
+              <div class="setting-row">
+                <span>Тримати поверх ігор</span>
+                <label class="toggle">
+                  <input type="checkbox" id="aboveGamesToggle" />
+                  <span class="toggle-track"></span>
+                </label>
+              </div>
+
+              <div class="hotkey-list">
+                <div class="hotkey-item"><kbd>Ctrl+Alt+Space</kbd><span>Грати / Пауза</span></div>
+                <div class="hotkey-item"><kbd>Ctrl+Alt+← / →</kbd><span>Попер. / Наступ.</span></div>
+                <div class="hotkey-item"><kbd>Ctrl+Alt+↑ / ↓</kbd><span>Гучність ±5%</span></div>
+                <div class="hotkey-item"><kbd>Ctrl+Alt+M</kbd><span>Сховати віджет</span></div>
+                <div class="hotkey-item"><kbd>Ctrl+Alt+O</kbd><span>Вікно YT Music</span></div>
+                <div class="hotkey-item"><kbd>Ctrl+Alt+G</kbd><span>Режим привида</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="widget.js"></script>
+</body>
+</html>
