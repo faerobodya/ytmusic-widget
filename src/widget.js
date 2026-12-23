@@ -28,6 +28,7 @@
   };
 
   let currentArtworkUrl = '';
+  let lastArtworkRev = 0;
   let lastTrackTitle = '';
   let isSeeking = false;
   let lastStateTimeAt = performance.now();
@@ -71,6 +72,9 @@
 
     document.querySelectorAll('.theme-chip').forEach((chip) => {
       chip.classList.toggle('active', chip.dataset.themeVal === settings.theme);
+    });
+    document.querySelectorAll('.source-chip').forEach((chip) => {
+      chip.classList.toggle('active', chip.dataset.sourceVal === (settings.playerSource || 'browser'));
     });
 
     if (settings.theme === 'synth') {
@@ -218,8 +222,8 @@
     img.src = dataUrl;
   }
 
-  async function updateArtwork(url) {
-    if (url === currentArtworkUrl) return;
+  async function updateArtwork(url, force = false) {
+    if (!force && url === currentArtworkUrl) return;
     currentArtworkUrl = url;
 
     const cover = $('coverArt');
@@ -287,7 +291,10 @@
       renderProgress(state.currentTime, state.duration);
     }
 
-    updateArtwork(state.artwork || '');
+    const rev = next.artworkRev || 0;
+    const forceArt = rev > 0 && rev !== lastArtworkRev;
+    if (forceArt) lastArtworkRev = rev;
+    updateArtwork(state.artwork || '', forceArt);
   }
 
   function renderProgress(cur, dur) {
@@ -470,6 +477,12 @@
   });
 
   // Settings controls
+  document.querySelectorAll('.source-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      api.send('set-source', chip.dataset.sourceVal);
+    });
+  });
+
   document.querySelectorAll('.theme-chip').forEach((chip) => {
     chip.addEventListener('click', () => {
       const val = chip.dataset.themeVal;
@@ -517,7 +530,10 @@
       container.innerHTML = '';
       container.appendChild(div);
     } else {
-      container.innerHTML = '<div class="lyrics-empty">Для цього треку текст зараз недоступний. Спробуй відкрити плеєр YouTube Music або іншу пісню.</div>';
+      const msg = (payload && payload.hint)
+        ? payload.hint
+        : 'Для цього треку текст зараз недоступний. Спробуй відкрити плеєр YouTube Music або іншу пісню.';
+      container.innerHTML = `<div class="lyrics-empty">${msg}</div>`;
     }
   });
 

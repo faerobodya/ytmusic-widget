@@ -1,14 +1,27 @@
 const { app, BrowserWindow, Tray, Menu, ipcMain, globalShortcut, screen, shell, nativeImage, net, session } = require('electron');
+const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 
 const YTM_URL = 'https://music.youtube.com';
 const PARTITION = 'persist:ytmusic';
 
+const FIREFOX_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0';
+
+function getCleanUserAgent() {
+  const chromeVersion = process.versions.chrome || '138.0.0.0';
+  const major = chromeVersion.split('.')[0];
+  return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
+}
+
+// Strip Electron & automation fingerprints before any BrowserWindow is created
+app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
+app.userAgentFallback = getCleanUserAgent();
+
 const MODE_SIZES = {
   pill: { width: 356, height: 98 },
   card: { width: 412, height: 204 },
-  expanded: { width: 412, height: 516 },
+  expanded: { width: 412, height: 536 },
 };
 
 const DEFAULT_SETTINGS = {
@@ -19,6 +32,7 @@ const DEFAULT_SETTINGS = {
   aboveGames: false,
   ghostMode: false,
   showVisualizer: true,
+  playerSource: 'browser', // 'browser' (real Chrome/Edge + Windows GSMTC) or 'embedded'
   firstRunDone: false,
   widgetBounds: null,
 };
@@ -26,6 +40,9 @@ const DEFAULT_SETTINGS = {
 let ytmWindow = null;
 let widgetWindow = null;
 let tray = null;
+let gsmtcProc = null;
+let gsmtcBuffer = '';
+let gsmtcArtCache = { key: '', dataUrl: '' };
 let isQuitting = false;
 let settings = { ...DEFAULT_SETTINGS };
 let lastArtCache = { url: '', dataUrl: '' };
@@ -56,6 +73,171 @@ function getAssetPath(filename) {
   return fs.existsSync(candidate) ? candidate : path.join(__dirname, 'assets', filename);
 }
 
+function getScriptPath(filename) {
+  const base = app.isPackaged
+    ? path.join(process.resourcesPath, 'app.asar.unpacked', 'src')
+    : __dirname;
+  const candidate = path.join(base, filename);
+  return fs.existsSync(candidate) ? candidate : path.join(__dirname, filename);
+}
+
+function findRealBrowserExe() {
+  const candidates = [
+    path.join(process.env['PROGRAMFILES'] || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    path.join(process.env['LOCALAPPDATA'] || '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    path.join(process.env['PROGRAMFILES'] || 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    path.join(process.env['LOCALAPPDATA'] || '', 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+    path.join(process.env['PROGRAMFILES'] || 'C:\\Program Files', 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+  ];
+  return candidates.find((p) => p && fs.existsSync(p)) || '';
+}
+
+function openYouTubeMusicInRealBrowser() {
+  const exe = findRealBrowserExe();
+  if (exe) {
+    try {
+      const child = spawn(exe, [`--app=${YTM_URL}`], { detached: true, stdio: 'ignore' });
+      child.unref();
+      return;
+    } catch {
+      // fall through to default browser
+    }
+  }
+  shell.openExternal(YTM_URL).catch(() => {});
+}
+
+function sendGsmtcCommand(action, value) {
+  if (!gsmtcProc || gsmtcProc.killed || !gsmtcProc.stdin || !gsmtcProc.stdin.writable) return;
+  try {
+    gsmtcProc.stdin.write(JSON.stringify({ action, value }) + '\n');
+  } catch {
+    // ignore write error
+  }
+}
+
+function startGsmtcBridge() {
+  if (gsmtcProc && !gsmtcProc.killed) return;
+  const scriptPath = getScriptPath('gsmtc-bridge.ps1');
+  if (!fs.existsSync(scriptPath)) return;
+
+  try {
+    gsmtcProc = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+      { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] }
+    );
+  } catch {
+    gsmtcProc = null;
+    return;
+  }
+
+  gsmtcBuffer = '';
+  gsmtcProc.stdout.setEncoding('utf8');
+  gsmtcProc.stdout.on('data', (chunk) => {
+    gsmtcBuffer += chunk;
+    const lines = gsmtcBuffer.split(/\r?\n/);
+    gsmtcBuffer = lines.pop() || '';
+
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line.startsWith('{')) continue;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+
+      if (settings.playerSource !== 'browser') continue;
+
+      if (msg.type === 'state') {
+        const hasTrack = Boolean(msg.hasTrack && msg.title);
+        const artworkUrl = hasTrack && msg.artKey ? `gsmtc://art/${encodeURIComponent(msg.artKey)}` : '';
+        playerState = {
+          ...playerState,
+          title: hasTrack ? msg.title : 'Увімкни музику в YouTube Music',
+          artist: hasTrack ? (msg.artist || msg.album || 'YouTube Music') : 'Натисни ↗, щоб відкрити Chrome / Edge',
+          album: msg.album || '',
+          artwork: artworkUrl,
+          isPlaying: hasTrack ? Boolean(msg.isPlaying) : false,
+          currentTime: typeof msg.currentTime === 'number' ? msg.currentTime : 0,
+          duration: typeof msg.duration === 'number' ? msg.duration : 0,
+          hasTrack,
+          sourceMode: 'browser',
+        };
+        sendToWidget('player-state', playerState);
+        updateTrayMenu();
+      } else if (msg.type === 'art' && msg.artKey && msg.dataUrl) {
+        gsmtcArtCache = { key: msg.artKey, dataUrl: msg.dataUrl };
+        if (playerState.artwork === `gsmtc://art/${encodeURIComponent(msg.artKey)}`) {
+          // Bump state so widget refreshes artwork data immediately
+          sendToWidget('player-state', { ...playerState, artworkRev: Date.now() });
+        }
+      }
+    }
+  });
+
+  gsmtcProc.on('exit', () => {
+    gsmtcProc = null;
+  });
+}
+
+function stopGsmtcBridge() {
+  if (!gsmtcProc) return;
+  try {
+    sendGsmtcCommand('quit');
+  } catch { }
+  try {
+    gsmtcProc.kill();
+  } catch { }
+  gsmtcProc = null;
+}
+
+function configureAuthSession(ses) {
+  const cleanUA = getCleanUserAgent();
+  ses.setUserAgent(cleanUA);
+
+  ses.webRequest.onBeforeSendHeaders((details, callback) => {
+    const headers = { ...details.requestHeaders };
+    let isGoogleAuth = false;
+    try {
+      const host = new URL(details.url).hostname.toLowerCase();
+      isGoogleAuth =
+        host === 'accounts.google.com' ||
+        host === 'accounts.youtube.com' ||
+        host === 'myaccount.google.com' ||
+        host === 'gds.google.com' ||
+        host.endsWith('.accounts.google.com');
+    } catch { }
+
+    if (isGoogleAuth) {
+      // Firefox UA avoids Chromium Client Hints / Botguard Electron mismatch during Google sign-in
+      headers['User-Agent'] = FIREFOX_UA;
+      for (const k of Object.keys(headers)) {
+        const lower = k.toLowerCase();
+        if (lower.startsWith('sec-ch-ua') || lower === 'x-client-data') {
+          delete headers[k];
+        }
+      }
+    } else {
+      headers['User-Agent'] = cleanUA;
+      for (const k of Object.keys(headers)) {
+        const lower = k.toLowerCase();
+        if (lower === 'sec-ch-ua' || lower === 'sec-ch-ua-full-version-list') {
+          const val = String(headers[k] || '');
+          if (/electron/i.test(val)) {
+            headers[k] = val.replace(/"Electron"/gi, '"Google Chrome"');
+          }
+        }
+      }
+    }
+
+    callback({ requestHeaders: headers });
+  });
+}
+
 function getSettingsPath() {
   return path.join(app.getPath('userData'), 'settings.json');
 }
@@ -82,10 +264,63 @@ function saveSettings() {
   }
 }
 
-function getCleanUserAgent() {
-  const chromeVersion = process.versions.chrome || '136.0.0.0';
-  const major = chromeVersion.split('.')[0];
-  return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
+function dispatchPlayerCommand(cmd) {
+  if (!cmd || !cmd.action) return;
+  if (settings.playerSource === 'browser') {
+    switch (cmd.action) {
+      case 'play-pause':
+      case 'next':
+      case 'prev':
+      case 'seek':
+      case 'toggle-mute':
+        sendGsmtcCommand(cmd.action, cmd.value);
+        return;
+      case 'adjust-volume':
+        sendGsmtcCommand((cmd.value || 0) >= 0 ? 'vol-up' : 'vol-down');
+        return;
+      case 'set-volume': {
+        const delta = (cmd.value ?? 1) - (playerState.volume ?? 1);
+        if (Math.abs(delta) > 0.005) {
+          sendGsmtcCommand(delta > 0 ? 'vol-up' : 'vol-down');
+          playerState.volume = Math.min(1, Math.max(0, cmd.value));
+        }
+        return;
+      }
+      case 'fetch-lyrics':
+        sendToWidget('lyrics-data', {
+          status: 'empty',
+          text: '',
+          hint: 'У режимі «Браузер (Chrome/Edge)» текст доступний прямо у вікні YouTube Music — натисни ↗ у верхній панелі віджета.',
+        });
+        return;
+      default:
+        return;
+    }
+  }
+  sendToYtm('ytm-command', cmd);
+}
+
+function setPlayerSource(source) {
+  if (source !== 'browser' && source !== 'embedded') return;
+  settings.playerSource = source;
+  saveSettings();
+
+  if (source === 'browser') {
+    if (ytmWindow && !ytmWindow.isDestroyed()) {
+      ytmWindow.hide();
+    }
+    startGsmtcBridge();
+  } else {
+    if (!ytmWindow || ytmWindow.isDestroyed()) {
+      createYtmWindow(true);
+    } else {
+      ytmWindow.show();
+      ytmWindow.focus();
+    }
+  }
+
+  sendToWidget('settings-updated', settings);
+  updateTrayMenu();
 }
 
 function getDefaultWidgetPosition(size) {
@@ -205,6 +440,10 @@ function toggleWidgetVisibility() {
 }
 
 function toggleYtmWindow(forceShow = false) {
+  if (settings.playerSource === 'browser') {
+    openYouTubeMusicInRealBrowser();
+    return;
+  }
   if (!ytmWindow || ytmWindow.isDestroyed()) {
     createYtmWindow(true);
     return;
@@ -225,10 +464,25 @@ function toggleYtmWindow(forceShow = false) {
   updateTrayMenu();
 }
 
+function isGoogleAuthUrl(rawUrl) {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return (
+      host === 'accounts.google.com' ||
+      host === 'accounts.youtube.com' ||
+      host === 'myaccount.google.com' ||
+      host === 'gds.google.com' ||
+      host.endsWith('.accounts.google.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
 function createYtmWindow(showInitially) {
   const cleanUA = getCleanUserAgent();
   const ses = session.fromPartition(PARTITION);
-  ses.setUserAgent(cleanUA);
+  configureAuthSession(ses);
 
   ytmWindow = new BrowserWindow({
     width: 1220,
@@ -252,6 +506,21 @@ function createYtmWindow(showInitially) {
 
   ytmWindow.webContents.setUserAgent(cleanUA);
   ytmWindow.loadURL(YTM_URL, { userAgent: cleanUA });
+
+  ytmWindow.webContents.on('will-navigate', (_event, targetUrl) => {
+    if (isGoogleAuthUrl(targetUrl)) {
+      ytmWindow.webContents.setUserAgent(FIREFOX_UA);
+    } else if (targetUrl.includes('music.youtube.com')) {
+      ytmWindow.webContents.setUserAgent(cleanUA);
+    }
+  });
+
+  ytmWindow.webContents.on('did-create-window', (childWin) => {
+    childWin.webContents.setUserAgent(FIREFOX_UA);
+    childWin.webContents.on('will-navigate', (_event, targetUrl) => {
+      childWin.webContents.setUserAgent(isGoogleAuthUrl(targetUrl) ? FIREFOX_UA : cleanUA);
+    });
+  });
 
   ytmWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (isAllowedAuthUrl(url)) {
@@ -373,15 +642,15 @@ function updateTrayMenu() {
     { type: 'separator' },
     {
       label: playerState.isPlaying ? 'Пауза (Ctrl+Alt+Space)' : 'Грати (Ctrl+Alt+Space)',
-      click: () => sendToYtm('ytm-command', { action: 'play-pause' }),
+      click: () => dispatchPlayerCommand({ action: 'play-pause' }),
     },
     {
       label: 'Наступний трек (Ctrl+Alt+→)',
-      click: () => sendToYtm('ytm-command', { action: 'next' }),
+      click: () => dispatchPlayerCommand({ action: 'next' }),
     },
     {
       label: 'Попередній трек (Ctrl+Alt+←)',
-      click: () => sendToYtm('ytm-command', { action: 'prev' }),
+      click: () => dispatchPlayerCommand({ action: 'prev' }),
     },
     { type: 'separator' },
     {
@@ -389,8 +658,27 @@ function updateTrayMenu() {
       click: () => toggleWidgetVisibility(),
     },
     {
-      label: ytmVisible ? 'Сховати вікно YouTube Music' : 'Відкрити YouTube Music (Ctrl+Alt+O)',
+      label: settings.playerSource === 'browser'
+        ? 'Відкрити YouTube Music у Chrome / Edge'
+        : (ytmVisible ? 'Сховати вікно YouTube Music' : 'Відкрити YouTube Music (Ctrl+Alt+O)'),
       click: () => toggleYtmWindow(),
+    },
+    {
+      label: 'Джерело плеєра',
+      submenu: [
+        {
+          label: 'Браузер (Chrome / Edge — рекомендовано)',
+          type: 'radio',
+          checked: settings.playerSource === 'browser',
+          click: () => setPlayerSource('browser'),
+        },
+        {
+          label: 'Вбудоване вікно Electron',
+          type: 'radio',
+          checked: settings.playerSource === 'embedded',
+          click: () => setPlayerSource('embedded'),
+        },
+      ],
     },
     {
       label: 'Режим віджета',
@@ -472,11 +760,11 @@ function createTray() {
 
 function registerShortcuts() {
   const shortcuts = [
-    ['CommandOrControl+Alt+Space', () => sendToYtm('ytm-command', { action: 'play-pause' })],
-    ['CommandOrControl+Alt+Right', () => sendToYtm('ytm-command', { action: 'next' })],
-    ['CommandOrControl+Alt+Left', () => sendToYtm('ytm-command', { action: 'prev' })],
-    ['CommandOrControl+Alt+Up', () => sendToYtm('ytm-command', { action: 'adjust-volume', value: 0.05 })],
-    ['CommandOrControl+Alt+Down', () => sendToYtm('ytm-command', { action: 'adjust-volume', value: -0.05 })],
+    ['CommandOrControl+Alt+Space', () => dispatchPlayerCommand({ action: 'play-pause' })],
+    ['CommandOrControl+Alt+Right', () => dispatchPlayerCommand({ action: 'next' })],
+    ['CommandOrControl+Alt+Left', () => dispatchPlayerCommand({ action: 'prev' })],
+    ['CommandOrControl+Alt+Up', () => dispatchPlayerCommand({ action: 'adjust-volume', value: 0.05 })],
+    ['CommandOrControl+Alt+Down', () => dispatchPlayerCommand({ action: 'adjust-volume', value: -0.05 })],
     ['CommandOrControl+Alt+M', () => toggleWidgetVisibility()],
     ['CommandOrControl+Alt+O', () => toggleYtmWindow()],
     [
@@ -502,7 +790,8 @@ function setupIpc() {
 
   ipcMain.on('ytm-state', (_event, data) => {
     if (!data || typeof data !== 'object') return;
-    playerState = { ...playerState, ...data };
+    if (settings.playerSource !== 'embedded') return;
+    playerState = { ...playerState, ...data, sourceMode: 'embedded' };
     sendToWidget('player-state', playerState);
 
     const key = `${playerState.isPlaying}|${playerState.title}|${playerState.artist}`;
@@ -513,6 +802,7 @@ function setupIpc() {
   });
 
   ipcMain.on('ytm-visualizer', (_event, bars) => {
+    if (settings.playerSource !== 'embedded') return;
     if (Array.isArray(bars)) {
       sendToWidget('visualizer-data', bars);
     }
@@ -543,14 +833,23 @@ function setupIpc() {
       case 'set-mode':
         setWidgetMode(cmd.value);
         break;
+      case 'set-source':
+        setPlayerSource(cmd.value);
+        break;
+      case 'open-real-browser':
+        openYouTubeMusicInRealBrowser();
+        break;
       case 'update-settings':
         if (cmd.value && typeof cmd.value === 'object') {
           const prevAbove = settings.aboveGames;
           const prevTop = settings.alwaysOnTop;
           const prevGhost = settings.ghostMode;
+          const prevSource = settings.playerSource;
           settings = { ...settings, ...cmd.value };
           saveSettings();
-          if (prevGhost !== settings.ghostMode) {
+          if (prevSource !== settings.playerSource) {
+            setPlayerSource(settings.playerSource);
+          } else if (prevGhost !== settings.ghostMode) {
             applyGhostMode();
           } else if (prevTop !== settings.alwaysOnTop || prevAbove !== settings.aboveGames) {
             applyWidgetTopMost();
@@ -560,20 +859,25 @@ function setupIpc() {
         }
         break;
       case 'fetch-lyrics':
-        sendToYtm('ytm-command', { action: 'fetch-lyrics' });
+        dispatchPlayerCommand({ action: 'fetch-lyrics' });
         break;
       case 'quit':
         isQuitting = true;
         app.quit();
         break;
       default:
-        sendToYtm('ytm-command', cmd);
+        dispatchPlayerCommand(cmd);
         break;
     }
   });
 
   ipcMain.handle('fetch-artwork-data', async (_event, url) => {
-    if (!url || typeof url !== 'string' || !/^https?:\/\//i.test(url)) return '';
+    if (!url || typeof url !== 'string') return '';
+    if (url.startsWith('gsmtc://art/')) {
+      const key = decodeURIComponent(url.slice('gsmtc://art/'.length));
+      return gsmtcArtCache.key === key ? gsmtcArtCache.dataUrl : '';
+    }
+    if (!/^https?:\/\//i.test(url)) return '';
     if (lastArtCache.url === url && lastArtCache.dataUrl) {
       return lastArtCache.dataUrl;
     }
@@ -612,19 +916,27 @@ if (!gotLock) {
     loadSettings();
     setupIpc();
 
-    const showMainFirst = !settings.firstRunDone;
-    if (!settings.firstRunDone) {
+    const isFirstRun = !settings.firstRunDone;
+    if (isFirstRun) {
       settings.firstRunDone = true;
       saveSettings();
     }
 
-    createYtmWindow(showMainFirst);
+    if (settings.playerSource === 'browser') {
+      startGsmtcBridge();
+      if (isFirstRun) {
+        openYouTubeMusicInRealBrowser();
+      }
+    } else {
+      createYtmWindow(isFirstRun);
+    }
     createWidgetWindow();
     createTray();
     registerShortcuts();
   });
 
   app.on('will-quit', () => {
+    stopGsmtcBridge();
     globalShortcut.unregisterAll();
   });
 

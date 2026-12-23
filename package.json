@@ -1,6 +1,6 @@
 {
   "name": "ytmusic-widget",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Floating Windows YouTube Music Premium widget & player",
   "author": "faerobodya",
   "license": "MIT",
@@ -27,7 +27,8 @@
       "package.json"
     ],
     "asarUnpack": [
-      "src/assets/**/*"
+      "src/assets/**/*",
+      "src/gsmtc-bridge.ps1"
     ],
     "win": {
       "icon": "src/assets/icon.ico",
